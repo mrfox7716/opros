@@ -31,7 +31,7 @@ button{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}
 .ban{border:2px solid var(--no);border-radius:12px;padding:12px 14px;margin:0 0 14px}.agree{display:flex;gap:12px;align-items:center;font-weight:650;cursor:pointer}.agree input{width:24px;height:24px;flex:none;accent-color:var(--go)}
 .far{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 input[type=text],textarea{font:inherit;font-size:18px;color:var(--ink);background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:12px 14px;width:100%}
-#cap{letter-spacing:.3em;max-width:220px}textarea{min-height:104px;resize:vertical}
+#cap{letter-spacing:.3em;max-width:220px}textarea{min-height:104px;resize:vertical}.need{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:15px;color:var(--mute);margin:0 0 8px}.need strong{color:var(--ink);font-variant-numeric:tabular-nums}.need .go{color:var(--go)}
 .err{color:var(--no);font-size:15px;min-height:22px;margin:8px 0 0}
 fieldset{border:0;padding:0;margin:20px 0 0}legend{font-weight:650;padding:0;margin-bottom:8px}
 .opts{display:flex;flex-wrap:wrap;gap:8px}.opts button{border:1px solid var(--line);background:var(--soft);border-radius:10px;padding:10px 14px}
@@ -67,7 +67,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
   'use strict';
   const ABC = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';            // без похожих букв I, L, O, U
   const SEC = [0, 1, 1.5, 2, 2.5, 3, 4, 5, 6.5, 8, 10, 13, 17, 25, 40, 60];
-  const VERSION = 3, FIT = .6, DAY0 = Date.UTC(2026, 11, 1);
+  const VERSION = 4, FIT = .6, DAY0 = Date.UTC(2026, 11, 1);
 
   function rng(seed) {
     let a = seed >>> 0;
@@ -85,17 +85,20 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
     return a;
   }
 
-  /* n обложек (кратно 4): каждая показана дважды, по разу в каждой половине; последний экран повторяет первый в другом порядке */
+  /* сколько обложек достаётся одному человеку: ближайшее снизу кратное четырём */
+  function per(n) { return Math.floor(n / 4) * 4; }
+
+  /* человеку достаются own — случайные per(n) обложек из n; каждая показана дважды, по разу в каждой половине; последний экран повторяет первый в другом порядке */
   function plan(seed, n, controls) {
-    const r = rng(seed), all = Array.from({ length: n }, (_, i) => i), sets = [];
-    for (let k = 0; k < 2; k++) { const p = shuffle(all, r); for (let i = 0; i < n; i += 4) sets.push(p.slice(i, i + 4)); }
+    const r = rng(seed), all = Array.from({ length: n }, (_, i) => i), own = shuffle(all, r).slice(0, per(n)), sets = [];
+    for (let k = 0; k < 2; k++) { const p = shuffle(own, r); for (let i = 0; i < p.length; i += 4) sets.push(p.slice(i, i + 4)); }
     let again = shuffle(sets[0], r);
     while (again.join() === sets[0].join()) again = shuffle(sets[0], r);
-    const blind = Math.floor(r() * n);
+    const blind = own[Math.floor(r() * own.length)];
     const checks = shuffle(controls || [], r).slice(0, 2).map(function (c) {
       return { ask: c.ask, right: c.cover, set: shuffle([c.cover].concat(shuffle(all.filter(i => i !== c.cover && (c.not || []).indexOf(i) < 0), r).slice(0, 3)), r) };
     });
-    return { sets: sets, again: again, blind: blind, checks: checks };
+    return { own: own, sets: sets, again: again, blind: blind, checks: checks };
   }
 
   function crc(bits) {
@@ -109,14 +112,14 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
   function put(bits, val, len) { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); }
   function bucket(ms) { const s = ms / 1000; let b = 0; for (let i = 0; i < SEC.length; i++) if (s >= SEC[i]) b = i; return b; }
 
-  /* ответы → код. fit: 0 не подходит, 1 отчасти, 2 подходит; fitX: то же о заведомо чужой обложке */
-  function encode(a) {
+  /* ответы → код. fit по номерам обложек: 0 не подходит, 1 отчасти, 2 подходит; fitX: то же о заведомо чужой обложке */
+  function encode(a, n) {
     const bits = [], nSets = a.best.length;
     const f = Object.assign({}, a, { v: VERSION, total: Math.min(255, Math.round(a.totalMs / 5000)), day: Math.max(0, Math.min(511, Math.floor((a.at - DAY0) / 864e5))) });
     FIELDS.forEach(function (x) { put(bits, f[x[0]] || 0, x[1]); });
     for (let i = 0; i < nSets; i++) { put(bits, a.best[i], 2); put(bits, a.worst[i], 2); put(bits, bucket(a.ms[i]), 4); }
     put(bits, a.again[0], 2); put(bits, a.again[1], 2); put(bits, bucket(a.againMs), 4);
-    for (let i = 0; i < nSets * 2; i++) put(bits, a.fit[i], 2);
+    plan(a.seed, n).own.forEach(i => put(bits, a.fit[i], 2));
     put(bits, a.fitX, 2); put(bits, bucket(a.fitMs), 4);
     while ((bits.length + 20) % 5) bits.push(0);
     const c = crc(bits), key = rng(c ^ 0x5A17C);
@@ -129,7 +132,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
 
   /* код → ответы, null если код с ошибкой или выдуман */
   function decode(text, n) {
-    const nSets = n / 2, s = String(text).toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-Z]/g, '');
+    const nSets = per(n) / 2, s = String(text).toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-Z]/g, '');
     if (s.length !== codeLength(nSets)) return null;
     const all = [];
     for (let i = 0; i < s.length; i++) { const v = ABC.indexOf(s[i]); if (v < 0) return null; put(all, v, 5); }
@@ -142,7 +145,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
     a.best = []; a.worst = []; a.sec = [];
     for (let i = 0; i < nSets; i++) { a.best.push(get(2)); a.worst.push(get(2)); a.sec.push(SEC[get(4)]); }
     a.again = [get(2), get(2)]; a.againSec = SEC[get(4)];
-    a.fit = []; for (let i = 0; i < n; i++) a.fit.push(get(2)); a.fitX = get(2); a.fitSec = SEC[get(4)]; a.totalSec = a.total * 5; a.date = new Date(DAY0 + a.day * 864e5).toISOString().slice(0, 10);
+    a.fit = Array(n).fill(null); plan(a.seed, n).own.forEach(i => { a.fit[i] = get(2); }); a.fitX = get(2); a.fitSec = SEC[get(4)]; a.totalSec = a.total * 5; a.date = new Date(DAY0 + a.day * 864e5).toISOString().slice(0, 10);
     a.code = s.replace(/(.{6})(?=.)/g, '$1-');
     return a;
   }
@@ -170,7 +173,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
     if (flip && sec < 4) notes.push('быстро, и на повторном экране выбрал наоборот');
     if (a.totalSec < 45) notes.push('все экраны пройдены быстрее 45 секунд');
     /* оценкам темы верим, только если чужую обложку человек назвал неподходящей */
-    return { ok: notes.length === 0, fitOk: a.fitX === 0 && a.fit.every(x => x < 3), notes: notes, same: same, sec: sec, repeat: repeat };
+    return { ok: notes.length === 0, fitOk: a.fitX === 0 && a.fit.every(x => x === null || x < 3), notes: notes, same: same, sec: sec, repeat: repeat };
   }
 
   /* счёт обложек: «открою первым», «пролистну», соответствие теме (0–1). Тройка: сначала отпадают обложки ниже порога по теме, из остальных три с лучшим счётом */
@@ -178,12 +181,12 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
     const one = list.map(function (a) {
       const p = plan(a.seed, n), b = new Int8Array(n), w = new Int8Array(n);
       p.sets.forEach((s, i) => { b[s[a.best[i]]]++; w[s[a.worst[i]]]++; });
-      return { b: b, w: w, f: quality(a, n).fitOk ? a.fit : null };
+      return { b: b, w: w, own: p.own, f: quality(a, n).fitOk ? a.fit : null };
     });
     const sum = ids => {
-      const B = new Float64Array(n), W = new Float64Array(n), T = new Float64Array(n); let q = 0;
-      ids.forEach(i => { const o = one[i]; if (o.f) q++; for (let k = 0; k < n; k++) { B[k] += o.b[k]; W[k] += o.w[k]; if (o.f) T[k] += o.f[k]; } });
-      const m = ids.length * 2 || 1; return Array.from({ length: n }, (_, k) => ({ i: k, open: B[k] / m, skip: W[k] / m, score: (B[k] - W[k]) / m, fit: q ? T[k] / q / 2 : null, fitN: q }));
+      const B = new Float64Array(n), W = new Float64Array(n), M = new Float64Array(n), T = new Float64Array(n), Q = new Float64Array(n);
+      ids.forEach(i => { const o = one[i]; o.own.forEach(k => { B[k] += o.b[k]; W[k] += o.w[k]; M[k] += 2; if (o.f) { T[k] += o.f[k]; Q[k]++; } }); });
+      return Array.from({ length: n }, (_, k) => { const m = M[k] || 1; return { i: k, open: B[k] / m, skip: W[k] / m, score: (B[k] - W[k]) / m, seen: M[k], fit: Q[k] ? T[k] / Q[k] / 2 : null, fitN: Q[k] }; });
     };
     const good = x => x.fit === null || x.fit >= FIT, order = (x, y) => good(y) - good(x) || y.score - x.score;
     const base = sum(one.map((_, i) => i)), r = rng(20261225), N = rounds || 1000, top = new Float64Array(n), all = base.map(() => []);
@@ -197,7 +200,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
 
   /* найти в любом тексте отчёты: код и строки за ним */
   function parse(text, n) {
-    const L = codeLength(n / 2), t = String(text), out = [], groups = Math.ceil(L / 6), last = L - 6 * (groups - 1);
+    const L = codeLength(per(n) / 2), t = String(text), out = [], groups = Math.ceil(L / 6), last = L - 6 * (groups - 1);
     const re = new RegExp('(?:[0-9A-Za-z]{6}[-–— ]?){' + (groups - 1) + '}[0-9A-Za-z]{' + last + '}(?![0-9A-Za-z])', 'g');
     let m; const hits = [];
     while ((m = re.exec(t))) hits.push([m.index, m[0]]);
@@ -208,14 +211,14 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
     });
     return out;
   }
-  return { rng, shuffle, plan, encode, decode, robot, quality, score, parse, codeLength, SEC, FIT };
+  return { rng, shuffle, per, plan, encode, decode, robot, quality, score, parse, codeLength, SEC, FIT };
 });
 </script>
 <script>
 (function () {
   'use strict';
-  var IMG = ["74205eecab.webp", "1200467c7f.webp", "1f58644cbf.webp", "62b7a0c20e.webp", "13c4d5ad3f.webp", "4dae4b8f8b.webp", "02664bb462.webp", "90a8250ae3.webp", "3af4b6c93a.webp", "c0e5dc165e.webp", "bbbed2933a.webp", "e816a080ff.webp", "918d64b822.webp", "62310e1d63.webp", "e8e3bdb8e3.webp", "78cdce7950.webp", "641c409cf3.webp"], CHECKS = [{"cover": 6, "ask": "где есть собака", "not": []}, {"cover": 2, "ask": "на которой написано «Тук-тук»", "not": []}, {"cover": 12, "ask": "где младенец-робот завёрнут в синее одеяло", "not": []}, {"cover": 5, "ask": "где человек приложил палец к губам", "not": []}, {"cover": 15, "ask": "где огромный глаз во весь экран", "not": []}, {"cover": 4, "ask": "где над роботом парит светящийся дух", "not": []}, {"cover": 0, "ask": "где робот просится в дверь", "not": []}, {"cover": 9, "ask": "где робот свернулся внутри стеклянного шара", "not": []}], KEY = 'poll-ai-mind-25-3', TIME = '20:59', TOPIC = 'Есть ли сознание у искусственного интеллекта';
-  var N = IMG.length - 1, NS = N / 2, app = document.getElementById('app'), S = null, cache = {};
+  var IMG = ["74205eecab.webp", "1200467c7f.webp", "1f58644cbf.webp", "62b7a0c20e.webp", "13c4d5ad3f.webp", "4dae4b8f8b.webp", "02664bb462.webp", "90a8250ae3.webp", "3af4b6c93a.webp", "c0e5dc165e.webp", "bbbed2933a.webp", "918d64b822.webp", "62310e1d63.webp", "e8e3bdb8e3.webp", "78cdce7950.webp", "8a7baed4a8.webp", "d9e18543c7.webp", "641c409cf3.webp"], CHECKS = [{"cover": 6, "ask": "где есть собака", "not": []}, {"cover": 2, "ask": "на которой написано «Тук-тук»", "not": []}, {"cover": 11, "ask": "где младенец-робот завёрнут в синее одеяло", "not": []}, {"cover": 5, "ask": "где человек приложил палец к губам", "not": []}, {"cover": 14, "ask": "где огромный глаз во весь экран", "not": [15]}, {"cover": 16, "ask": "где розовый мозг на микросхеме", "not": []}, {"cover": 4, "ask": "где над роботом парит светящийся дух", "not": []}, {"cover": 0, "ask": "где робот просится в дверь", "not": []}, {"cover": 9, "ask": "где робот свернулся внутри стеклянного шара", "not": []}], KEY = 'poll-ai-mind-25-4', TIME = '20:59', TOPIC = 'Есть ли сознание у искусственного интеллекта';
+  var N = IMG.length - 1, NS = Core.per(N) / 2, app = document.getElementById('app'), S = null, cache = {};
   var ORDER = []; for (var q = 0; q < NS; q++) { ORDER.push(['set', q]); if (q === 2) ORDER.push(['check', 0]); if (q === 5) ORDER.push(['check', 1]); } ORDER.push(['again', 0]);
   var ASKS = {
     sex: ['Ваш пол', ['Мужской', 'Женский']],
@@ -255,9 +258,16 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
   }
 
   /* осмысленный ли текст: длина, слова, гласные, без «ааааа» и «фывфыв» */
-  function weak(text, words, letters) {
-    var t = text.trim().toLowerCase(), l = t.replace(/[^a-zа-яёіїєґў]/g, ''), w = t.split(/\s+/).filter(function (x) { return x.replace(/[^a-zа-яёіїєґў]/g, '').length > 1; });
-    if (l.length < letters || w.length < words) return 'Напишите чуть подробнее, хотя бы ' + words + ' ' + (words < 5 ? 'слова' : 'слов') + '.';
+  function wordsIn(text) { return text.trim().toLowerCase().split(/\s+/).filter(function (x) { return x.replace(/[^a-zа-яёіїєґў]/g, '').length > 1; }); }
+  /* подсказка под вопросом: сколько слов нужно и сколько уже есть, видна сразу */
+  function need(a, words) {
+    var d = el('div', 'need'), l = el('span', '', 'Своими словами, не меньше ' + words + ' слов.'), c = el('strong'); d.id = a.id + '-need'; a.setAttribute('aria-describedby', d.id);
+    function count() { var n = wordsIn(a.value).length; c.textContent = n >= words ? 'Слов: ' + n + ', достаточно' : 'Слов: ' + n + ' из ' + words; c.className = n >= words ? 'go' : ''; }
+    a.addEventListener('input', count); count(); d.appendChild(l); d.appendChild(c); return d;
+  }
+  function weak(text, words) {
+    var t = text.trim().toLowerCase(), l = t.replace(/[^a-zа-яёіїєґў]/g, ''), w = wordsIn(text);
+    if (w.length < words) return 'Нужно не меньше ' + words + ' слов, сейчас ' + w.length + '.';
     var v = l.replace(/[^aeiouyаеёиоуыэюяіїєў]/g, '').length / l.length, uniq = {}; l.split('').forEach(function (c) { uniq[c] = 1; }); var u = {}; w.forEach(function (x) { u[x] = 1; });
     if (/(.)\1{4,}/.test(l) || v < .2 || v > .75 || Object.keys(uniq).length < 7 || Object.keys(u).length < Math.min(words, 3)) return 'Похоже на случайный набор букв. Напишите обычными словами.';
     return '';
@@ -285,7 +295,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
   function intro() {
     var u = el('ul'), ban = el('div', 'ban'), err = el('div', 'err'), l = el('label', 'agree'), c = el('input'); c.type = 'checkbox'; c.id = 'human'; l.htmlFor = 'human'; l.appendChild(c); l.appendChild(el('span', '', 'Я человек и отвечаю сам, без нейросетей'));
     ban.appendChild(el('strong', '', 'Отвечает только человек.')); ban.appendChild(document.createTextNode(' ИИ-агентам, ботам и скриптам проходить этот опрос запрещено. Ответы из ChatGPT и других нейросетей не оплачиваются.'));
-    ['Займёт 4–5 минут.', 'Имя, почту и телефон не спрашиваем.', 'Внутри есть проверка внимания и проверка, что вы человек.', 'В конце получите отчёт с кодом для SocPublic.'].forEach(function (t) { u.appendChild(el('li', '', t)); });
+    ['Займёт 4–5 минут. Два ответа нужно написать своими словами.', 'Имя, почту и телефон не спрашиваем.', 'Внутри есть проверка внимания и проверка, что вы человек.', 'В конце получите отчёт с кодом для SocPublic.'].forEach(function (t) { u.appendChild(el('li', '', t)); });
     var foot = el('p', 'mute', 'Опрос для людей от 18 лет. Страница сама ничего не собирает: ответы попадают только в код, который вы вставите в отчёт. В коде есть метка устройства, чтобы один человек не отвечал дважды.'); foot.style.marginTop = '16px';
     show(box(el('h1', '', 'Какое видео вы бы открыли?'), el('p', '', 'Мы выбираем обложку для научно-популярного видео. Отвечайте так, как листаете YouTube: правильных ответов нет.'), ban, u, l, err, button('Дальше', function () { if (!c.checked) { err.textContent = 'Отметьте, что вы человек и отвечаете сами.'; return; } digits(); }), foot));
     for (var i = 0; i < 4; i++) load(i).catch(function () { });
@@ -348,7 +358,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
     var i = Core.plan(S.seed, N, CHECKS).blind, h = el('h2', '', 'Первое впечатление'), p = el('p', '', 'На четыре секунды появится обложка. Посмотрите на неё, потом мы спросим, о чём это видео.'); p.style.marginTop = '10px';
     var ask = function () {
       var t = el('textarea'), err = el('div', 'err'), l = el('label', '', 'О чём, по-вашему, это видео?'); t.id = 'about'; l.htmlFor = 'about'; l.style.fontWeight = '650'; t.maxLength = 200; t.value = S.about || '';
-      show(box(h, l, t, err, button('Дальше', function () { err.textContent = weak(t.value, 3, 10); if (err.textContent) return; S.about = t.value.trim().replace(/\s+/g, ' '); S.step = 'sets'; S.at = 0; save(); run(); }))); l.style.display = 'block'; l.style.margin = '14px 0 8px'; l.appendChild(trap()); typing(t, err); t.focus();
+      show(box(h, l, need(t, 3), t, err, button('Дальше', function () { err.textContent = weak(t.value, 3); if (err.textContent) return; S.about = t.value.trim().replace(/\s+/g, ' '); S.step = 'sets'; S.at = 0; save(); run(); }))); l.style.display = 'block'; l.style.margin = '14px 0 8px'; l.appendChild(trap()); typing(t, err); t.focus();
     };
     if (S.seen) return ask();
     var b = button('Показать обложку', function () {
@@ -416,8 +426,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
   function final() {
     var i = favourite(), o = el('div', 'one'), t = el('textarea'), err = el('div', 'err'), l = el('label', '', 'Почему вы открыли бы именно это видео? Что зацепило?'); l.htmlFor = 'why'; t.id = 'why'; t.maxLength = 400; t.value = S.why || ''; l.style.cssText = 'display:block;font-weight:650;margin:16px 0 8px';
     l.appendChild(trap()); typing(t, err); load(i).then(function (src) { var x = tile(i, src); x.disabled = true; o.appendChild(x); });
-    show(box(el('h2', '', 'Эту обложку вы выбирали чаще других'), o, l, t, choice('would'), err, button('Дальше', function () {
-      err.textContent = weak(t.value, 4, 18) || (S.p.would == null ? 'Ответьте на последний вопрос.' : ''); if (err.textContent) return;
+    show(box(el('h2', '', 'Эту обложку вы выбирали чаще других'), o, l, need(t, 5), t, choice('would'), err, button('Дальше', function () {
+      err.textContent = weak(t.value, 5) || (S.p.would == null ? 'Ответьте на последний вопрос.' : ''); if (err.textContent) return;
       S.why = t.value.trim().replace(/\s+/g, ' '); S.step = 'topic'; save(); run();
     })));
   }
@@ -425,7 +435,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
   /* 8. тема видео и соответствие ей: обложки по одной, среди них одна заведомо чужая (последняя в списке картинок) */
   function topic() {
     if (!S.order) {
-      var r = Core.rng(newSeed()), o = Core.shuffle(Array.from({ length: N }, function (_, i) { return i; }), r); o.splice(4 + Math.floor(r() * 8), 0, N);
+      var r = Core.rng(newSeed()), o = Core.shuffle(Core.plan(S.seed, N).own, r); o.splice(4 + Math.floor(r() * 8), 0, N);
       var q = el('p', '', TOPIC + '?'); q.style.cssText = 'font-size:clamp(22px,5.6vw,30px);line-height:1.2;font-weight:650;margin:6px 0 18px;text-wrap:balance';
       var p0 = el('p', '', 'Это видео отвечает на вопрос:'); p0.style.marginTop = '12px'; load(N).catch(function () { });
       return show(box(el('h2', '', 'Последний шаг: тема видео'), p0, q, el('p', '', 'Покажем обложки по одной. Отметьте, подходит ли каждая к видео на такую тему. Здесь важно не то, нравится ли она вам.'), button('Понятно', function () { S.order = o; S.fit = []; S.fitT = []; save(); run(); })));
@@ -444,7 +454,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
   function finish() {
       var fit = [], x = 0, w = document.documentElement.clientWidth; S.order.forEach(function (c, i) { if (c === N) x = S.fit[i]; else fit[c] = S.fit[i]; });
       S.code = Core.encode({ seed: S.seed, tries: S.tries, miss: S.miss, sex: S.p.sex, age: S.p.age, freq: S.p.freq, topics: S.p.topics, would: S.p.would, device: w <= 560 ? 0 : w < 1000 ? 1 : 2, totalMs: S.total, dev: mark(), bro: own(), at: Date.now(), best: S.best, worst: S.worst, ms: S.ms, again: S.again, againMs: S.againMs,
-        fit: fit, fitX: x, fitMs: mid(S.fitT), bot: flags(), react: Math.min(15, Math.round(mid(S.rt) / 100)) });
+        fit: fit, fitX: x, fitMs: mid(S.fitT), bot: flags(), react: Math.min(15, Math.round(mid(S.rt) / 100)) }, N);
       S.step = 'done'; save(); run();
   }
 
