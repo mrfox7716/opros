@@ -268,8 +268,9 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
   function weak(text, words) {
     var t = text.trim().toLowerCase(), l = t.replace(/[^a-zа-яёіїєґў]/g, ''), w = wordsIn(text);
     if (w.length < words) return 'Нужно не меньше ' + words + ' слов, сейчас ' + w.length + '.';
-    var v = l.replace(/[^aeiouyаеёиоуыэюяіїєў]/g, '').length / l.length, uniq = {}; l.split('').forEach(function (c) { uniq[c] = 1; }); var u = {}; w.forEach(function (x) { u[x] = 1; });
-    if (/(.)\1{4,}/.test(l) || v < .2 || v > .75 || Object.keys(uniq).length < 7 || Object.keys(u).length < Math.min(words, 3)) return 'Похоже на случайный набор букв. Напишите обычными словами.';
+    var v = l.replace(/[^aeiouyаеёиоуыэюяіїєў]/g, '').length / l.length, u = {}; w.forEach(function (x) { u[x] = 1; });
+    var junk = /(.)\1{3,}/.test(l) || v < .12 || v > .9 || Object.keys(u).length < 2 || w.some(function (x) { return /^(.{3,4})\1+$|^(.{2})\2{2,}$|фыв|йцу|цуке|ячс|чсм|олдж|asd|qwe|zxc/.test(x); });
+    if (junk) return 'Похоже на случайный набор букв. Напишите обычными словами.';
     return '';
   }
 
@@ -358,7 +359,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
     var i = Core.plan(S.seed, N, CHECKS).blind, h = el('h2', '', 'Первое впечатление'), p = el('p', '', 'На четыре секунды появится обложка. Посмотрите на неё, потом мы спросим, о чём это видео.'); p.style.marginTop = '10px';
     var ask = function () {
       var t = el('textarea'), err = el('div', 'err'), l = el('label', '', 'О чём, по-вашему, это видео?'); t.id = 'about'; l.htmlFor = 'about'; l.style.fontWeight = '650'; t.maxLength = 200; t.value = S.about || '';
-      show(box(h, l, need(t, 3), t, err, button('Дальше', function () { err.textContent = weak(t.value, 3); if (err.textContent) return; S.about = t.value.trim().replace(/\s+/g, ' '); S.step = 'sets'; S.at = 0; save(); run(); }))); l.style.display = 'block'; l.style.margin = '14px 0 8px'; l.appendChild(trap()); typing(t, err); t.focus();
+      show(box(h, l, need(t, 2), t, err, button('Дальше', function () { err.textContent = weak(t.value, 2); if (err.textContent) return; S.about = t.value.trim().replace(/\s+/g, ' '); S.step = 'sets'; S.at = 0; save(); run(); }))); l.style.display = 'block'; l.style.margin = '14px 0 8px'; l.appendChild(trap()); typing(t, err); t.focus();
     };
     if (S.seen) return ask();
     var b = button('Показать обложку', function () {
@@ -426,8 +427,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
   function final() {
     var i = favourite(), o = el('div', 'one'), t = el('textarea'), err = el('div', 'err'), l = el('label', '', 'Почему вы открыли бы именно это видео? Что зацепило?'); l.htmlFor = 'why'; t.id = 'why'; t.maxLength = 400; t.value = S.why || ''; l.style.cssText = 'display:block;font-weight:650;margin:16px 0 8px';
     l.appendChild(trap()); typing(t, err); load(i).then(function (src) { var x = tile(i, src); x.disabled = true; o.appendChild(x); });
-    show(box(el('h2', '', 'Эту обложку вы выбирали чаще других'), o, l, need(t, 5), t, choice('would'), err, button('Дальше', function () {
-      err.textContent = weak(t.value, 5) || (S.p.would == null ? 'Ответьте на последний вопрос.' : ''); if (err.textContent) return;
+    show(box(el('h2', '', 'Эту обложку вы выбирали чаще других'), o, l, need(t, 2), t, choice('would'), err, button('Дальше', function () {
+      err.textContent = weak(t.value, 2) || (S.p.would == null ? 'Ответьте на последний вопрос.' : ''); if (err.textContent) return;
       S.why = t.value.trim().replace(/\s+/g, ' '); S.step = 'topic'; save(); run();
     })));
   }
