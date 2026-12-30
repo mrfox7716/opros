@@ -112,10 +112,14 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
   function put(bits, val, len) { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); }
   function bucket(ms) { const s = ms / 1000; let b = 0; for (let i = 0; i < SEC.length; i++) if (s >= SEC[i]) b = i; return b; }
 
+  /* набор: у каждого голосования свои коды, код от другого набора не подойдёт. Без набора коды прежние */
+  let SET = 0;
+  function useSet(id) { let h = 2166136261; String(id || '').split('').forEach(c => { h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0; }); SET = id ? ((h ^ (h >>> 15)) & 0xFFFFF) || 1 : 0; }
+
   /* биты ↔ код: контрольная сумма и перемешивание, чтобы код нельзя было выдумать или подправить */
   function seal(bits) {
     while ((bits.length + 20) % 5) bits.push(0);
-    const c = crc(bits), key = rng(c ^ 0x5A17C);
+    const c = crc(bits) ^ SET, key = rng(c ^ 0x5A17C);
     const out = bits.map(b => b ^ (key() < .5 ? 1 : 0)); put(out, c, 20);
     let s = '';
     for (let i = 0; i < out.length; i += 5) s += ABC[out[i] * 16 + out[i + 1] * 8 + out[i + 2] * 4 + out[i + 3] * 2 + out[i + 4]];
@@ -128,7 +132,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
     for (let i = 0; i < s.length; i++) { const v = ABC.indexOf(s[i]); if (v < 0) return null; put(all, v, 5); }
     const c = all.slice(-20).reduce((p, b) => p * 2 + b, 0), key = rng(c ^ 0x5A17C);
     const bits = all.slice(0, -20).map(b => b ^ (key() < .5 ? 1 : 0));
-    if (crc(bits) !== c) return null;
+    if ((crc(bits) ^ SET) !== c) return null;
     let p = 0; return { code: s.replace(/(.{6})(?=.)/g, '$1-'), get: len => { let v = 0; for (let i = 0; i < len; i++) v = v * 2 + bits[p++]; return v; } };
   }
 
@@ -242,28 +246,37 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
     if (a.miss > 1 && a.tries > 1) notes.push('много ошибок внимания');
     return { ok: !notes.length, notes: notes, sec: a.sec.slice().sort((x, y) => x - y)[a.sec.length >> 1] };
   }
-  /* счёт: одна модель выбора на все ответы сразу, она учитывает, с кем обложка стояла рядом. Шанс на тройку — пересчёт на случайных выборках тех же людей */
-  function cupScore(list, n, passes, rounds) {
-    const P = list.map(a => {
-      const sets = cupPlan(a.seed, n, passes).sets, F = finalists(a.seed, sets, a.best, a.worst), d = []; let L = F;
-      sets.forEach((S, i) => { const b = S[a.best[i]]; d.push([S, b, 1], [S.filter(c => c !== b), S[a.worst[i]], -1]); });
+  /* счёт: одна модель выбора на все ответы сразу, она учитывает, с кем обложка стояла рядом. Шанс на тройку — пересчёт на случайных выборках тех же людей.
+     past — прежние голосования [{ list, n, passes, map }], map переводит номер обложки оттуда в нынешний (от n и дальше — те, кого в этом наборе уже нет). Прежние и новые обложки сравнивают только нынешние голоса: у каждой группы свой средний уровень */
+  function cupScore(list, n, passes, rounds, past) {
+    let M = n; const was = {}, read = (a, k, p, map) => {
+      const g = map ? c => map[c] : c => c, sets = cupPlan(a.seed, k, p).sets, F0 = finalists(a.seed, sets, a.best, a.worst), F = F0.map(g), d = []; let L = F;
+      sets.forEach((Q, i) => { const S = Q.map(g), b = S[a.best[i]]; d.push([S, b, 1], [S.filter(c => c !== b), S[a.worst[i]], -1]); });
       a.fin.forEach(j => { d.push([L, F[j], 1]); L = L.filter(c => c !== F[j]); });
       return { d: d, sets: sets, F: F, a: a };
-    });
-    const fit = (ids, start) => {
-      const u = start ? Float64Array.from(start) : new Float64Array(n), g = new Float64Array(n), h = new Float64Array(n), W = 1 / .36;
-      for (let it = 0; it < 80; it++) {
-        for (let k = 0; k < n; k++) { g[k] = -u[k] * W; h[k] = W; }
-        const e = [u.map(x => Math.exp(-x)), null, u.map(x => Math.exp(x))];
-        ids.forEach(i => P[i].d.forEach(o => { const E = e[o[2] + 1]; let z = 0; o[0].forEach(c => { z += E[c]; }); o[0].forEach(c => { const p = E[c] / z; g[c] -= o[2] * p; h[c] += p * (1 - p); }); g[o[1]] += o[2]; }));
-        let m = 0; for (let k = 0; k < n; k++) { const d = .7 * g[k] / h[k]; u[k] += d; m = Math.max(m, Math.abs(d)); } if (m < 1e-3) break;
-      }
-      return u;
     };
-    const ids = P.map((_, i) => i), base = fit(ids), r = rng(20261230), N = rounds || 600, top = new Float64Array(n), out = Array.from({ length: n }, (_, k) => ({ i: k, seen: 0, open: 0, skip: 0, fin: 0, first: 0, power: base[k] }));
-    if (P.length) for (let t = 0; t < N; t++) { const u = fit(ids.map(() => Math.floor(r() * P.length)), base); Array.from(u.keys()).sort((x, y) => u[y] - u[x]).slice(0, 3).forEach(k => { top[k]++; }); }
-    P.forEach(p => { p.sets.forEach((S, i) => { S.forEach(c => { out[c].seen++; }); out[S[p.a.best[i]]].open++; out[S[p.a.worst[i]]].skip++; }); p.F.forEach(c => { out[c].fin++; }); out[p.F[p.a.fin[0]]].first++; });
-    out.forEach(x => { x.top3 = P.length ? top[x.i] / N : 0; }); return out.sort((x, y) => y.power - x.power);
+    const P = list.map(a => read(a, n, passes)), now = P.map((_, i) => i), old = [];
+    (past || []).forEach(q => { q.map.forEach(c => { was[c] = 1; M = Math.max(M, c + 1); }); q.list.forEach(a => { old.push(P.length); P.push(read(a, q.n, q.passes, q.map)); }); });
+    const grp = Array.from({ length: M }, (_, k) => was[k] ? 1 : 0), size = [0, 0]; grp.forEach(k => { size[k]++; });
+    const fit = (ids, start) => {
+      const u = start ? Float64Array.from(start) : new Float64Array(M), g = new Float64Array(M), h = new Float64Array(M), W = 1 / .36;
+      for (let it = 0; it < 80; it++) {
+        const mid = [0, 0]; u.forEach((x, k) => { mid[grp[k]] += x / size[grp[k]]; }); let G = 0, H = 0;
+        for (let k = 0; k < M; k++) { g[k] = (mid[grp[k]] - u[k]) * W; h[k] = W; }
+        const e = [u.map(x => Math.exp(-x)), null, u.map(x => Math.exp(x))];
+        ids.forEach(i => P[i].d.forEach(o => {
+          const E = e[o[2] + 1]; let z = 0, q = 0; o[0].forEach(c => { z += E[c]; });
+          o[0].forEach(c => { const p = E[c] / z; g[c] -= o[2] * p; h[c] += p * (1 - p); if (!grp[c]) q += p; }); g[o[1]] += o[2]; G += o[2] * ((grp[o[1]] ? 0 : 1) - q); H += q * (1 - q);
+        }));
+        const s = size[1] && H > 1e-9 ? .7 * G / (H + .5) : 0; let m = Math.abs(s);
+        for (let k = 0; k < M; k++) { const d = .7 * g[k] / h[k]; u[k] += d + (grp[k] ? 0 : s); m = Math.max(m, Math.abs(d)); } if (m < 1e-3) break;
+      }
+      let c = 0; for (let k = 0; k < n; k++) c += u[k] / n; return u.map(x => x - c);
+    };
+    const base = fit(now.concat(old)), r = rng(20261230), N = rounds || 600, top = new Float64Array(n), out = Array.from({ length: n }, (_, k) => ({ i: k, seen: 0, open: 0, skip: 0, fin: 0, first: 0, power: base[k] })), again = L => L.map(() => L[Math.floor(r() * L.length)]);
+    if (now.length) for (let t = 0; t < N; t++) { const u = fit(again(now).concat(again(old)), base); out.map(x => x.i).sort((x, y) => u[y] - u[x]).slice(0, 3).forEach(k => { top[k]++; }); }
+    now.forEach(i => { const p = P[i]; p.sets.forEach((S, i) => { S.forEach(c => { out[c].seen++; }); out[S[p.a.best[i]]].open++; out[S[p.a.worst[i]]].skip++; }); p.F.forEach(c => { out[c].fin++; }); out[p.F[p.a.fin[0]]].first++; });
+    out.forEach(x => { x.top3 = now.length ? top[x.i] / N : 0; }); return out.sort((x, y) => y.power - x.power);
   }
   function champion(a, n, passes) { const sets = cupPlan(a.seed, n, passes).sets; return finalists(a.seed, sets, a.best, a.worst)[a.fin[0]]; }
 
@@ -280,13 +293,14 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 ui-monospace,Conso
     });
     return out;
   }
-  return { rng, shuffle, per, plan, encode, decode, robot, quality, score, parse, codeLength, cupPlan, finalists, cupEncode, cupDecode, cupQuality, cupScore, cupLength, champion, SEC, FIT };
+  return { rng, shuffle, per, plan, encode, decode, robot, quality, score, parse, codeLength, cupPlan, finalists, cupEncode, cupDecode, cupQuality, cupScore, cupLength, champion, useSet, SEC, FIT };
 });
 </script>
 <script>
 (function () {
   'use strict';
-  var IMG = ["5552543e84.webp", "e318e0fea2.webp", "20721b18a5.webp", "0c40fb6d01.webp", "924d54405f.webp", "16e383bdb4.webp", "e3eae16b73.webp", "9b13212917.webp", "cb7482d0ed.webp", "8c4da21296.webp", "27b00db418.webp", "326e88eaf3.webp", "fb2c827bf6.webp", "fda0e3215b.webp", "fee792ab5a.webp", "35a79f27f1.webp", ""], CHECKS = [{"cover": 5, "ask": "где на экране ноутбука барабаны игрового автомата", "not": [6]}, {"cover": 6, "ask": "где игровой автомат встроен в лоб", "not": [5]}, {"cover": 15, "ask": "где на столе три напёрстка", "not": []}, {"cover": 13, "ask": "где много плюшевых мишек", "not": []}, {"cover": 14, "ask": "где человек засыпан золотыми монетами", "not": []}, {"cover": 10, "ask": "где человек в шлеме и кольчуге", "not": []}, {"cover": 9, "ask": "где стоит огромный кусок сыра", "not": []}, {"cover": 7, "ask": "где за спиной огромный синий джинн", "not": []}, {"cover": 8, "ask": "где всё происходит под водой", "not": []}, {"cover": 0, "ask": "где человек обнимает щуку", "not": []}, {"cover": 3, "ask": "где курица сидит на золотых яйцах", "not": []}, {"cover": 2, "ask": "где каша убегает из медного котла", "not": []}, {"cover": 12, "ask": "где робот держит золотую лампу", "not": []}], KEY = 'poll-djinn-30-cup-3', TIME = '19:48', TOPIC = '', CUP = Number('1') || 0;   /* CUP: плей-офф, сколько кругов по четвёркам; 0 — прежний опрос с вопросами о теме */
+  Core.useSet('djinn-2');
+  var IMG = ["27b00db418.webp", "5552543e84.webp", "326e88eaf3.webp", "e318e0fea2.webp", "ca6dbea6fd.webp", "97d1562831.webp", "5e62d05657.webp", "86b904a4c0.webp", "b0326a7a0c.webp", "c7c1538c78.webp", "8ea6807ecc.webp", "56c45d964f.webp", "80464062f3.webp", "29db4b5947.webp", "3664118bfe.webp", "13f5027c48.webp", ""], CHECKS = [{"cover": 0, "ask": "где человек в шлеме и кольчуге", "not": []}, {"cover": 1, "ask": "где человек обнимает щуку", "not": []}, {"cover": 4, "ask": "где висит жёлтая предупреждающая табличка", "not": []}, {"cover": 5, "ask": "где лиса шепчет человеку на ухо", "not": []}, {"cover": 6, "ask": "где у человека длинная белая борода", "not": []}, {"cover": 7, "ask": "где человек держит огромную золотую запятую", "not": []}, {"cover": 8, "ask": "где большой кот в очках", "not": []}, {"cover": 9, "ask": "где в кровати лежит волк в чепце", "not": []}, {"cover": 10, "ask": "где на пеньке лежит пирог", "not": []}, {"cover": 11, "ask": "где на одеяле сидит зелёная лягушка", "not": []}, {"cover": 12, "ask": "где сидит золотой петух", "not": []}, {"cover": 13, "ask": "где два робота едят конфеты", "not": []}, {"cover": 14, "ask": "где у человека на голове растёт ботва", "not": []}, {"cover": 15, "ask": "где стоит огромная тыква", "not": []}], KEY = 'poll-djinn-30-cup-4', TIME = '19:48', TOPIC = '', CUP = Number('1') || 0;   /* CUP: плей-офф, сколько кругов по четвёркам; 0 — прежний опрос с вопросами о теме */
   var N = IMG.length - 1, NS = Core.per(N) / 2, app = document.getElementById('app'), S = null, cache = {};
   var ORDER = [], q; if (CUP) for (q = 0; q < N / 4 * CUP; q++) { ORDER.push(['set', q]); if (q === 1) ORDER.push(['check', 0]); }
   else { for (q = 0; q < NS; q++) { ORDER.push(['set', q]); if (q === 2) ORDER.push(['check', 0]); if (q === 5) ORDER.push(['check', 1]); } ORDER.push(['again', 0]); }
